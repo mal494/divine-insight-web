@@ -8,10 +8,12 @@
  * The draw is gated on a verified purchase — `useEntitlement` holds an order
  * id and the server only calls it paid once Stripe's webhook has confirmed
  * the payment. The recipient's details are captured at checkout and stored on
- * the order, so delivery can be added without asking for them twice.
+ * the order.
  *
- * Note: the gift is not yet emailed to the recipient. The order carries their
- * address; what remains is a sender and a claim link. See PAYMENTS.md.
+ * On the first `applied` webhook transition, the server mints a claim token
+ * and emails `/claim/<token>` when `recipientEmail` is set. See PAYMENTS.md.
+ * This section's draw is a separate shuffle for the buyer and spends the
+ * order credit through `POST /api/reading`.
  *
  * SSR-safe: the card starts null and the draw runs in an event handler, so the
  * server render is always deterministic.
