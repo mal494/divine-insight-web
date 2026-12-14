@@ -219,6 +219,77 @@ It fails loudly on a wrong card count, duplicate id, or a card missing meaning,
 keywords, glyph or numerology note. Never hand-edit
 `src/data/deck.generated.ts` — see `CORE.md` for the full rules.
 
+## How a reading is composed
+
+Draws run in click handlers. The first render has no shuffled cards, so server
+HTML stays stable. `shuffle` in `src/lib/random.ts` copies the deck and runs
+Fisher–Yates with `crypto.getRandomValues` and rejection sampling, so every
+order is equally likely. It uses `Math.random` only when Web Crypto is
+missing. Every web draw is upright: `TarotCard` has no reversed flag.
+
+| Surface | What is drawn | Copy | What is stored |
+| --- | --- | --- | --- |
+| Past · Present · Future (`#reading`) | First 3 cards of a shuffle of `DECK` | `synthesizeReading` | Nothing. The section is inside `PremiumGate`, and the hero button renders only while `isPremium` is true. It does not call `recordReading`. |
+| Card of the Day | One Major Arcana card for the UTC date | First sentence of `meaning` (through `". "`, or the whole string) | Nothing. Same card for every visitor that day. |
+| Single Insight | `shuffle(DECK)[0]` | `singleCardLine(card)` | One credit via `POST /api/reading` after the flip |
+| Extended Reading | First 5 cards. Positions come from `SPREAD_POSITIONS[5]` | `synthesizeReading` | One credit the same way. A `readingBundle` order unlocks this draw too |
+| Gift section (buyer, `#gift-reading`) | `shuffle(DECK)[0]` | `singleCardLine(card)` | One credit via `POST /api/reading` |
+| `/claim/$token` | `shuffle(DECK)[0]` on the first turn | `singleCardLine` at turn time | The claim POST. A later visit shows the saved card id and line |
+
+The question box on the three-card and Extended draws is copied into
+`drawnQuestion` when the shuffle starts. Later edits do not change the
+summary. `synthesizeReading` uses that string for wording only: weights,
+element scores, and the root number stay card-driven. `questionTopic` drops
+leading question words and keeps at most 8 words. Single Insight stores the
+typed question on the payload and calls `singleCardLine(card)` with no
+question, so the sentence on screen does not quote it. Gift and claim take
+no question.
+
+`synthesizeReading` returns null unless the array length is exactly 3, 4, or
+5. The four-card row exists in `SPREAD_POSITIONS` and has no UI caller.
+
+| Count | Positions and weights |
+| --- | --- |
+| 3 | Past 1.0 · Present 1.5 · Future 1.0 |
+| 4 | Foundation 1.0 · Current path 1.2 · Hidden influence 1.5 · Outcome 1.2 |
+| 5 | Foundation 1.0 · Current path 1.2 · Hidden influence 1.5 · Near future 1.2 · Outcome 0.8 |
+
+Card weight is 2.0 when the id is in `MAJOR_ARCANA`, 1.5 when the id matches
+`^(page|knight|queen|king)-of-`, and 1.0 otherwise. Element score is the sum
+of `cardWeight × positionWeight`. Only the strings `Fire`, `Water`, `Air`,
+and `Earth` score. A tie, or a total of zero, sets `dominantElement` to null
+and uses the balanced element line. On the generated deck every card is one
+of those four: minors take the suit element (`Wands` Fire, `Cups` Water,
+`Swords` Air, `Pentacles` Earth), and majors keep Core's element.
+
+The root number is the digital root of the sum of `numerology.value` across
+the spread. Zero stays 0. Any other total becomes `((n - 1) % 9) + 1`. Those
+values are Core `number`s (0–21 for majors, 1–14 for minors), summed before
+the reduction. The three-card "heart" sentence always names slot 2 as
+Present. The 4- and 5-card sentence names the position with the strictly
+highest weight, and an equal weight keeps the earlier card. `ReadingPanel`
+prints the optional intro, then heart, arcana, element, root, and closing.
+
+Card of the Day hashes the UTC `YYYY-MM-DD` with FNV-1a, draws one
+mulberry32 value, and indexes `MAJOR_ARCANA`. The date is captured once in
+`useMemo` with empty dependencies, so it stays put until that component
+instance remounts.
+
+`recordReading` (`src/lib/entitlement.ts`) returns without a request when it
+has no order id. The UI sets its "already stored" guard before the response
+arrives, keyed by card id (Single Insight and the buyer gift) or by the
+joined card ids (Extended). A failed `POST /api/reading` leaves the cards on
+screen and is not retried for that same key. The route rejects a body over
+64 KiB with `413`. See `PAYMENTS.md` for the 402 when the order is unpaid or
+out of credits.
+
+The buyer gift draw and the claim page are two shuffles. The claim POST
+burns the token, then sets credits to `greatest(credits - 1, 0)`, including
+when the buyer section already spent the credit. The webhook emails
+`/claim/<token>` only on the first `applied` transition, and only when
+`recipientEmail` is set. The note at the top of
+`src/components/gift-reading.tsx` matches that path.
+
 ## Styling / formatting
 
 Prettier is wired up (`bun run format`). The repo currently uses LF line

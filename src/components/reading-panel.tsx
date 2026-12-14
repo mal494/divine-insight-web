@@ -3,8 +3,8 @@
  *
  * Renders a ReadingSummary (from synthesizeReading) as the five labelled
  * sections: The heart of it · Arcana · Elements · Root number · To carry with
- * you, plus the optional question intro. Used by both the free three-card
- * reading and the Extended Reading.
+ * you, plus the optional question intro. Used by the three-card section and
+ * the Extended Reading.
  */
 import type { ReadingSummary } from "~/lib/synthesis";
 
