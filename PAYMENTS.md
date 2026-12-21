@@ -24,26 +24,83 @@ scrolled past the CTA.
 3. Visitor pays. Stripe POSTs either `checkout.session.completed` (most
    methods) or `checkout.session.async_payment_succeeded` (delayed methods) to
    `/api/stripe-webhook` with that `client_reference_id`.
-4. The webhook verifies the signature, checks `amount_total` against the SKU's
-   price, and flips the order to `paid`.
+4. The webhook verifies the signature, checks `amount_total` and the currency
+   against the amount and currency stored on that order at checkout, and flips
+   the order to `paid`.
 5. The section has been polling `/api/order/<id>`; it sees `paid` and unlocks
    the draw.
 6. When the cards are down, the page POSTs the reading to `/api/reading`, which
    spends one credit and stores it. The Reading Bundle is simply an order with
    three credits, and it unlocks the Extended Reading.
 
+## One-time SKUs
+
+The browser sends a SKU key. Prices live in `SKUS` in `src/lib/orders.ts` and
+are copied onto the order row when checkout opens it. Display copy lives in
+`src/lib/payments.ts`.
+
+| SKU | Amount | Credits | `kind` | Unlocks |
+| --- | --- | --- | --- | --- |
+| `singleInsight` | 299 usd | 1 | `single` | Single Insight |
+| `extendedReading` | 999 usd | 1 | `extended` | Extended Reading |
+| `readingBundle` | 1999 usd | 3 | `extended` | Extended Reading |
+| `giftReading` | 500 usd | 1 | `gift` | Gift section draw |
+
+Tips ($3 / $5 / $10) open `TIP_LINKS` directly. They create no order and unlock
+nothing.
+
+## HTTP contract
+
+`POST /api/checkout` body is `{ "sku": "<key>" }`. A gift may also send
+`recipientEmail`, `senderName`, and `note`. Those three fields are read only
+when `sku` is `giftReading`. Each is trimmed; an empty string is dropped.
+`recipientEmail` is cut to 320 characters, `senderName` to 120, and `note` to
+2000. Success is `{ "orderId": "<uuid>", "url": "<payment link>?client_reference_id=<uuid>" }`.
+Errors: `400 invalid_json`, `400 unknown_sku`, `503 checkout_unavailable`
+(including a missing `DATABASE_URL`).
+
+`GET /api/order/<id>` returns `{ status, kind, credits }`. `status` is
+`pending`, `paid`, or `void`. A non-uuid or unknown id is `404 not_found`.
+`?include=readings` adds the saved payloads only when the order is `paid`.
+The response never includes the amount, the currency, or a Stripe id.
+
+`POST /api/reading` body is `{ "orderId", "reading" }`. The reading object is
+stored as JSON with no schema check. Success is `{ readingId, creditsLeft }`.
+Errors: `413 payload_too_large` when the raw body string is longer than
+64×1024, `400 invalid_json`, `400 missing_order`, `400 missing_reading`,
+`402 not_entitled` for an unpaid, unknown, or spent order, and
+`503 unavailable`.
+
+The browser keeps one order id per SKU in `localStorage` under
+`di.order.<sku>`. After checkout it polls `GET /api/order/<id>` every 3
+seconds and stops after 20 minutes, or sooner when the order is paid or the
+id 404s. A 404 removes that stored id. A paid order with credits left wins
+over a spent paid order.
+
 ## Gift Readings
 
 A gift is the one SKU with something to deliver, so it has an extra leg:
 
-1. Checkout captures the recipient's email, the sender's name, and an optional
-   note, and stores them on the order.
-2. When the webhook marks a gift order paid, it mints a single-use claim token
-   (`gift_claims`) and emails the recipient a link to `/claim/<token>`.
+1. The gift section form can send the recipient's email, the sender's name, and
+   an optional note. Checkout stores whichever of those fields arrived.
+2. On the first `applied` webhook transition, and only when `recipientEmail`
+   is set, the server mints one claim token and emails `/claim/<token>`. A
+   gift checked out with no recipient email is still paid and still unlocks
+   the buyer gift draw. No token is minted and no email is sent. The pricing
+   ladder's Gift Reading button calls checkout with the SKU only, so that
+   path stores no recipient. The gift section form is what sends the address.
 3. The recipient opens the link, turns one card, and that POST burns the token,
-   spends the credit, and stores the reading.
-4. Re-opening the link shows the same card again rather than drawing a new one,
-   so it keeps working as a keepsake.
+   spends the credit, and stores the reading. The claim page does not read the
+   POST result: the card stays on screen even if the POST fails. A later visit
+   draws again only when the token is still unclaimed.
+4. Re-opening a claimed link shows the same card again rather than drawing a
+   new one, so it keeps working as a keepsake.
+
+`GET /api/claim/<token>` returns `{ senderName, note, claimed, reading }` for a
+paid gift. The token must be 32 lowercase hex characters. Anything else, an
+unknown token, or an unpaid order is `404 not_found`. `POST` body is
+`{ "reading" }`. Success is `{ "ok": true }`. A second claim is
+`409 already_claimed`. The POST burns the token before it decrements credits.
 
 The token is the recipient's only credential - no account, no sign-in. It is
 128 bits of randomness and is not derivable from the order id.
@@ -112,7 +169,7 @@ must show the expired-link page.
 `bun run test` covers the fulfilment decisions without Stripe or Postgres. See the table in `README.md`. The cases that matter here:
 
 - `markPaid` is idempotent on `stripe_events`. A second delivery of the same event id does not overwrite the stored payment intent.
-- A charged amount that disagrees with `SKUS[sku].amountCents` returns `amount-mismatch` and leaves the order `pending`.
+- A charged amount that disagrees with the order row's captured `amountCents` returns `amount-mismatch` and leaves the order `pending`. A currency that disagrees returns `currency-mismatch`.
 - `verifyStripeSignature` rejects timestamps more than 300 seconds from `now`, and accepts any `v1` candidate that matches during secret rotation.
 
 These tests mock `~/db`. They do not boot the dev server or hit `/api/stripe-webhook`.
